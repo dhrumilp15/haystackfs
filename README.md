@@ -2,9 +2,9 @@
 
 Haystackfs is a Discord bot that finds attachments by filename, extension, or the text of the message that contains them. It searches readable Discord history, including files sent before the bot was installed.
 
-![Search demo](demo/hfs_demo.gif)
-
 [Add the public bot to your server](https://discord.com/api/oauth2/authorize?client_id=837345172105723985&permissions=2147593280&scope=bot%20applications.commands), or follow the [self-hosting guide](docs/SELF_HOSTING_GUIDE.md) to run it from source or with Docker.
+
+![Search demo in Discord](docs/haystackfs_demo.gif)
 
 ## Commands
 
