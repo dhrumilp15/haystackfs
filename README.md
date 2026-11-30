@@ -8,7 +8,7 @@ Haystackfs is a Discord bot that finds attachments by filename, extension, or th
 
 ## Commands
 
-- `/search` finds attachments and shows a preview when available. Use **Next** to continue scanning when the bot reports a partial page.
+- `/search` finds attachments and shows a preview when available. The bot edits its search message when it finds the first 25 matches or finishes scanning. Use **Next Page** to continue looking for more matches.
 - `/export` creates a Python download script for one page of matching attachments.
 - `/delete` deletes messages containing matching attachments from one search page in channels where you have **Manage Messages**.
 - `/help` lists commands and their options.

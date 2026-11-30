@@ -3,5 +3,5 @@ EXPORT_COMMAND_DESCRIPTION = "Get a Python script to download a page of matching
 NO_FILES_FOUND = "No matching files found in the channels I could search."
 MALFORMED_DATE_STRING = "I couldn't understand the date you passed: {}. Try a date like 2026-04-07."
 ERROR_SUPPORT_MESSAGE = "The command failed. Check the bot logs or try again."
-SEARCHING_MESSAGE = "Searching Discord history…"
-SEARCH_PARTIAL = "Search paused at the page or scan limit. More matches may exist."
+SEARCHING_MESSAGE = "Searching... I'll edit this message when I've found results!"
+SEARCH_MORE_RESULTS = "More matches may exist."

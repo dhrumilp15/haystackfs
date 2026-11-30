@@ -51,7 +51,5 @@ The GitHub workflow publishes Linux amd64 and arm64 images. Builds from `main` u
 | `DB_NAME` | Defaults to `production`. Set to `testing` to use `TEST_DISCORD_TOKEN`. In testing mode, `GUILD_ID` scopes startup registration to a single server when set. |
 | `HAYSTACK_DB_PATH` | Source runs use `~/.local/share/haystackfs/pagination.sqlite3` or reuse an existing `/var/lib/haystackfs/pagination.sqlite3`. Docker uses `/data/pagination.sqlite3`. |
 | `HAYSTACK_SYNC_COMMANDS` | Defaults to `1`. Set to `0` to leave the existing command registrations in place. |
-| `HAYSTACK_SEARCH_MESSAGE_LIMIT` | Defaults to 1,000 messages per page across the search. |
-| `HAYSTACK_SEARCH_TIMEOUT_SECONDS` | Defaults to 20 seconds per page. Use **Next** to continue a partial search. |
 
 Discord metrics channels are optional. Existing installs can keep their `SEARCH_METRICS_CHANNEL_ID`, `EXPORT_METRICS_CHANNEL_ID`, `DELETE_METRICS_CHANNEL_ID`, and `SERVER_COUNT_CHANNEL_ID` settings. Use the `TEST_`-prefixed settings in testing mode. `ERROR_CHANNEL_ID` optionally receives a short error notification. The traceback goes to stdout.
