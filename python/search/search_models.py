@@ -1,8 +1,7 @@
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from typing import List
 from ..models.query import Query
 from thefuzz import fuzz
-from datetime import datetime
 
 
 @dataclass
@@ -40,60 +39,54 @@ class SearchResult:
         )
 
     def match_query(self, query: Query, thresh):
-        query_fields = list(filter(lambda field: getattr(query, field.name), fields(query)))
-        for field in query_fields:
-            key = field.name
-            value = getattr(query, key)
-            if key == "content" or key == "filename" or key == "custom_filetype":
-                if key == "custom_filetype":
-                    key = "filetype"
-                score = fuzz.partial_ratio(value.lower(), getattr(self, key).lower())
-                if score < thresh:
+        if query.filename:
+            filename = self.filename.casefold()
+            term = query.filename.casefold()
+            if query.exact:
+                if filename != term:
                     return False
-            elif key == "after":
-                created_at = datetime.fromisoformat(self.created_at)
-                created_at = created_at.replace(tzinfo=None)
-                if created_at < query.after:
+            elif fuzz.partial_ratio(term, filename) < thresh:
+                return False
+        if query.content:
+            content = self.content.casefold()
+            term = query.content.casefold()
+            if query.exact:
+                if term not in content:
                     return False
-            elif key == "before":
-                created_at = datetime.fromisoformat(self.created_at)
-                created_at = created_at.replace(tzinfo=None)
-                if created_at > query.before:
-                    return False
-            elif key == "author" or key == "channel":
-                if getattr(self, key + "_id") != value.id:
-                    return False
-            elif key == "filetype":
-                if value == 'image' and not self.is_image():
-                    return False
-                if value == 'audio' and not self.is_audio():
-                    return False
-                if value == 'archive' and not self.is_archive():
-                    return False
-                matches_file_type = self.filetype is not None and self.filetype != "unknown" and value in self.filetype
-                matches_content_type = self.content_type is not None and value in self.content_type
-                if not matches_content_type and not matches_file_type:
-                    return False
+            elif fuzz.partial_ratio(term, content) < thresh:
+                return False
+        if query.custom_filetype:
+            extension = query.custom_filetype.strip().lstrip(".").casefold()
+            if extension != self.filetype.casefold():
+                return False
+        if query.author and self.author_id != query.author.id:
+            return False
+        if query.channel and self.channel_id != query.channel.id:
+            return False
+        if query.filetype:
+            value = query.filetype
+            if value == "image":
+                return self.is_image()
+            if value == "audio":
+                return self.is_audio()
+            if value == "archive":
+                return self.is_archive()
+            return ((self.filetype != "unknown" and value in self.filetype.casefold())
+                    or (self.content_type is not None and value in self.content_type))
         return True
 
     def is_image(self):
-        if not self.content_type:
-            return False
-        if 'image' in self.content_type:
+        if self.content_type and "image" in self.content_type:
             return True
-        return self.filetype in {'jpg', 'jpeg', 'gif', 'png'}
+        return self.filetype.casefold() in {'jpg', 'jpeg', 'gif', 'png'}
 
     def is_audio(self):
-        if not self.content_type:
-            return False
-        if 'audio' in self.content_type:
+        if self.content_type and "audio" in self.content_type:
             return True
-        return self.filetype in {'wav', 'mp3'}
+        return self.filetype.casefold() in {'wav', 'mp3'}
 
     def is_archive(self):
-        if not self.content_type:
-            return False
-        return self.filetype in {'rar', 'zip'}
+        return self.filetype.casefold() in {"rar", "zip"}
 
     @classmethod
     def from_dict(cls, d: dict) -> 'SearchResult':
@@ -104,7 +97,7 @@ class SearchResult:
 class SearchResults:
     files: List[SearchResult] = None
     message: str = ""
-    channel_date_map: dict = None
+    channel_cursors: dict = None
 
     @staticmethod
     def from_discord_message(message) -> 'SearchResults':
@@ -114,28 +107,14 @@ class SearchResults:
         return SearchResults(files=files)
 
     def to_dict(self) -> dict:
-        cdm = None
-        if self.channel_date_map:
-            cdm = {
-                k: (v.isoformat() if isinstance(v, datetime) else v)
-                for k, v in self.channel_date_map.items()
-            }
         return {
             "files": [asdict(f) for f in (self.files or [])],
             "message": self.message,
-            "channel_date_map": cdm,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> 'SearchResults':
-        cdm = d.get("channel_date_map")
-        if cdm:
-            cdm = {
-                k: (datetime.fromisoformat(v) if isinstance(v, str) else v)
-                for k, v in cdm.items()
-            }
         return cls(
-            files=[SearchResult.from_dict(f) for f in (d.get("files") or [])],
+            files=[SearchResult.from_dict(f) for f in (d["files"] or [])],
             message=d.get("message", ""),
-            channel_date_map=cdm,
         )

@@ -1,21 +1,27 @@
 from .haystack_embed import HaystackEmbed
-from ..search.search_models import SearchResults
-from ..messages import SEARCH_RESULTS_FOUND
+
+
+def set_file_preview(embed, file):
+    embed.clear_fields()
+    embed.add_field(name=file.filename[:256], value=file.jump_url, inline=False)
+    embed.set_image(url=file.url if file.is_image() else None)
+
+
+def render_search_page(embed, results, page):
+    count = len(results.files or [])
+    embed.title = f"Found {count} {'file' if count == 1 else 'files'}"
+    embed.description = results.message or None
+    embed.clear_fields()
+    embed.set_image(url=None)
+    if count:
+        set_file_preview(embed, results.files[0])
+    footer = (embed.footer.text or "").partition("Delivered")[2]
+    embed.set_footer(text=f"Page {page}" + (f", Delivered{footer}" if footer else ""),
+                     icon_url=embed.footer.icon_url)
+    return embed
 
 
 class FileEmbed(HaystackEmbed):
-
-    def __init__(self, search_results: SearchResults, name: str, avatar_url: str):
-        """Build file search embed."""
-        super().__init__(
-            title=SEARCH_RESULTS_FOUND.format(len(search_results.files)) + f" file{'s' if search_results.files else ''}",
-            name=name, avatar_url=avatar_url
-        )
-        first_file = search_results.files[0]
-        filename = first_file.filename[:100]
-        media_url = first_file.jump_url
-
-        super().insert_field_at(index=0, name=filename, value=media_url, inline=False)
-        if first_file.is_image():
-            super().set_image(url=first_file.url)
-        super().set_footer(text="Page 1, " + super().footer.text, icon_url=super().footer.icon_url)
+    def __init__(self, results, name: str, avatar_url: str):
+        super().__init__(title="Search results", name=name, avatar_url=avatar_url)
+        render_search_page(self, results, 1)

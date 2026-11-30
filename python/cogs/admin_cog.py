@@ -1,6 +1,5 @@
 from discord.ext import commands
 from python.discord_utils import increment_command_count
-from python.bot_secrets import GUILD_ID
 
 
 class AdminCog(commands.Cog):

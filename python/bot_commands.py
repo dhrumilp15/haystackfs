@@ -1,36 +1,58 @@
-"""The core functionality of the bot."""
-from .models.query import Query
+"""Select the channels available to a Discord search."""
+
 import discord
-from .search.search_models import SearchResults
+
+from .messages import INSUFFICIENT_BOT_PERMISSIONS, NO_FILES_FOUND, SEARCH_PARTIAL
+from .models.query import Query
 from .search.discord_searcher import DiscordSearcher
-from .messages import NO_FILES_FOUND
+from .search.search_models import SearchResults
 
 
-async def fsearch(interaction: discord.Interaction, search_client: DiscordSearcher, query: Query) -> SearchResults:
-    """
-    Find docs related to a query in ElasticSearch.
+async def fsearch(
+    interaction: discord.Interaction,
+    search_client: DiscordSearcher,
+    query: Query,
+    *,
+    source_guild_id: int | None = None,
+    require_manage_messages: bool = False,
+) -> SearchResults:
+    guild = interaction.guild
+    if source_guild_id is not None and (guild is None or guild.id != source_guild_id):
+        guild = interaction.client.get_guild(source_guild_id)
+        if guild is None:
+            return SearchResults(message="The original server is unavailable. Run /search again there.")
 
-    Args:
-        interaction: The message's origin
-        search_client: The Search client
-        query: The query object
+    if guild is None:
+        channels = [interaction.channel]
+    else:
+        member = interaction.user
+        if interaction.guild != guild:
+            member = guild.get_member(interaction.user.id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(interaction.user.id)
+                except (discord.Forbidden, discord.NotFound):
+                    return SearchResults(message="You no longer have access to the original server.")
+        if query.channel:
+            candidates = [query.channel]
+        else:
+            candidates = guild.text_channels + [
+                thread for forum in guild.forums for thread in forum.threads
+            ]
+        channels = []
+        for channel in candidates:
+            user_permissions = channel.permissions_for(member)
+            bot_permissions = channel.permissions_for(guild.me)
+            if (user_permissions.view_channel and user_permissions.read_message_history
+                    and bot_permissions.view_channel and bot_permissions.read_message_history
+                    and (not require_manage_messages or user_permissions.manage_messages)):
+                channels.append(channel)
+        if query.channel and not channels:
+            return SearchResults(message=INSUFFICIENT_BOT_PERMISSIONS.format(query.channel.name))
 
-    Returns:
-        A list of dicts of viewable files.
-    """
-    bot_user = None
-    onii_chan = [interaction.channel if query.channel is None else query.channel]
-    if interaction.guild is not None:
-        bot_user = interaction.guild.me
-        if not query.channel:
-            forum_threads = [thread for channel in interaction.guild.forums for thread in channel.threads]
-            onii_chan = interaction.guild.text_channels + forum_threads
-
-    search_results = await search_client.search(
-        onii_chans=onii_chan,
-        bot_user=bot_user,
-        query=query
-    )
-    if not search_results.files:
-        return SearchResults(message=NO_FILES_FOUND)
-    return search_results
+    results = await search_client.search(channels, query)
+    if results.channel_cursors:
+        results.message = SEARCH_PARTIAL
+    elif not results.files:
+        results.message = NO_FILES_FOUND
+    return results

@@ -9,6 +9,7 @@ import os
 import time
 import uuid
 from typing import Optional
+from weakref import WeakValueDictionary
 
 import aiosqlite
 
@@ -35,8 +36,7 @@ class PaginationStore:
     def __init__(self, path: str):
         self.path = path
         self._db: Optional[aiosqlite.Connection] = None
-        self._locks: dict[str, asyncio.Lock] = {}
-        self._registry_lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def init(self) -> None:
         parent = os.path.dirname(self.path)
@@ -54,13 +54,12 @@ class PaginationStore:
             await self._db.close()
             self._db = None
 
-    async def lock_for(self, row_id: str) -> asyncio.Lock:
-        async with self._registry_lock:
-            lock = self._locks.get(row_id)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._locks[row_id] = lock
-            return lock
+    def lock_for(self, row_id: str) -> asyncio.Lock:
+        lock = self._locks.get(row_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[row_id] = lock
+        return lock
 
     async def create(
         self,
@@ -123,8 +122,6 @@ class PaginationStore:
             "DELETE FROM pagination_rows WHERE row_id=?", (row_id,)
         )
         await self._db.commit()
-        async with self._registry_lock:
-            self._locks.pop(row_id, None)
 
     async def iter_active(self, ttl_seconds: int) -> list[dict]:
         """Return all rows with a message_id and updated_at within the TTL window."""
@@ -145,6 +142,4 @@ class PaginationStore:
             "DELETE FROM pagination_rows WHERE updated_at < ?", (cutoff,)
         )
         await self._db.commit()
-        async with self._registry_lock:
-            self._locks.clear()
         return cur.rowcount

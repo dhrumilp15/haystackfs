@@ -1,58 +1,40 @@
-"""Stores the config variables."""
+"""Environment settings for Discord and optional metrics."""
 
-from dotenv.main import load_dotenv
 import os
+
+from dotenv import load_dotenv
 
 load_dotenv()
 
 
-def getenv(name: str, try_int: bool = False):
-    var = os.getenv(name)
-    if try_int:
-        try:
-            var = int(var)
-        except:
-            pass
-    return var
+def optional_id(name: str) -> int | None:
+    value = os.getenv(name)
+    return int(value) if value else None
 
 
-DISCORD_TOKEN = getenv("DISCORD_TOKEN")
-TEST_DISCORD_TOKEN = getenv("TEST_DISCORD_TOKEN")
-DB_NAME = getenv("DB_NAME")
-GUILD_ID = getenv("GUILD_ID", try_int=True)
-SERVER_COUNT_CHANNEL_ID = getenv("SERVER_COUNT_CHANNEL_ID", try_int=True)
-TEST_SERVER_COUNT_CHANNEL_ID = getenv("TEST_SERVER_COUNT_CHANNEL_ID", try_int=True)
-ERROR_CHANNEL_ID = getenv("ERROR_CHANNEL_ID", try_int=True)
-SEARCH_METRICS_CHANNEL_ID = getenv("SEARCH_METRICS_CHANNEL_ID", try_int=True)
-EXPORT_METRICS_CHANNEL_ID = getenv("EXPORT_METRICS_CHANNEL_ID", try_int=True)
-DELETE_METRICS_CHANNEL_ID = getenv("DELETE_METRICS_CHANNEL_ID", try_int=True)
-TEST_SEARCH_METRICS_CHANNEL_ID = getenv("TEST_SEARCH_METRICS_CHANNEL_ID", try_int=True)
-TEST_EXPORT_METRICS_CHANNEL_ID = getenv("TEST_EXPORT_METRICS_CHANNEL_ID", try_int=True)
-TEST_DELETE_METRICS_CHANNEL_ID = getenv("TEST_DELETE_METRICS_CHANNEL_ID", try_int=True)
+DB_NAME = os.getenv("DB_NAME") or "production"
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+TEST_DISCORD_TOKEN = os.getenv("TEST_DISCORD_TOKEN")
+GUILD_ID = optional_id("GUILD_ID")
+ERROR_CHANNEL_ID = optional_id("ERROR_CHANNEL_ID")
 
-assert ERROR_CHANNEL_ID
-if DB_NAME == "testing":
-    assert TEST_DISCORD_TOKEN
-    assert TEST_SEARCH_METRICS_CHANNEL_ID
-    assert TEST_EXPORT_METRICS_CHANNEL_ID
-    assert TEST_DELETE_METRICS_CHANNEL_ID
-else:
-    assert DISCORD_TOKEN
-    assert SEARCH_METRICS_CHANNEL_ID
-    assert EXPORT_METRICS_CHANNEL_ID
-    assert DELETE_METRICS_CHANNEL_ID
+METRICS_CHANNEL_MAP = {
+    mode: {
+        command: optional_id(f"{prefix}{command.upper()}_METRICS_CHANNEL_ID")
+        for command in ("search", "export", "delete")
+    } | {"server_count": optional_id(f"{prefix}SERVER_COUNT_CHANNEL_ID")}
+    for mode, prefix in (("testing", "TEST_"), ("production", ""))
+}
 
-METRICS_CHANNEL_MAP = dict(
-    testing=dict(
-        search=TEST_SEARCH_METRICS_CHANNEL_ID,
-        export=TEST_EXPORT_METRICS_CHANNEL_ID,
-        delete=TEST_DELETE_METRICS_CHANNEL_ID,
-        server_count=TEST_SERVER_COUNT_CHANNEL_ID
-    ),
-    production=dict(
-        search=SEARCH_METRICS_CHANNEL_ID,
-        export=EXPORT_METRICS_CHANNEL_ID,
-        delete=DELETE_METRICS_CHANNEL_ID,
-        server_count=SERVER_COUNT_CHANNEL_ID
+
+def bot_token() -> str:
+    if DB_NAME not in METRICS_CHANNEL_MAP:
+        raise ValueError("DB_NAME must be production or testing.")
+    token, variable = (
+        (TEST_DISCORD_TOKEN, "TEST_DISCORD_TOKEN")
+        if DB_NAME == "testing"
+        else (DISCORD_TOKEN, "DISCORD_TOKEN")
     )
-)
+    if not token:
+        raise ValueError(f"Set {variable} to your Discord bot token.")
+    return token

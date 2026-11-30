@@ -73,7 +73,13 @@ search_options = [
         "option_type": discord.AppCommandOptionType.string,
         "required": False
     },
-    dm_option
+    dm_option,
+    {
+        "name": "exact",
+        "description": "Match whole filenames and literal phrases in message text (ignores case)",
+        "option_type": discord.AppCommandOptionType.boolean,
+        "required": False,
+    },
 ]
 
 search_opts = {opt['name']: opt['description'] for opt in search_options}

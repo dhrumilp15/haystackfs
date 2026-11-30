@@ -4,62 +4,10 @@ The critical invariant: __post_init__ shifts `after` and `before` to date
 boundaries, and from_json must NOT re-run __post_init__ or the cursor will
 drift on every restart. These tests pin that behavior.
 """
-import os
-import sys
-import types
+import json
 from datetime import datetime
 
-import pytest
-
-# bot_secrets.py asserts these exist at import time. Provide dummy values so
-# the exception path inside Query.__post_init__ can lazy-import without crashing.
-os.environ.setdefault("ERROR_CHANNEL_ID", "1")
-os.environ.setdefault("DB_NAME", "production")  # avoids the testing-only asserts
-os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("TEST_DISCORD_TOKEN", "x")
-os.environ.setdefault("SEARCH_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("EXPORT_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("DELETE_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("TEST_SEARCH_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("TEST_EXPORT_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("TEST_DELETE_METRICS_CHANNEL_ID", "1")
-os.environ.setdefault("SERVER_COUNT_CHANNEL_ID", "1")
-os.environ.setdefault("TEST_SERVER_COUNT_CHANNEL_ID", "1")
-
-
-def _install_stubs():
-    """Stub the discord/dotenv import graph so Query can load standalone."""
-    if "discord" not in sys.modules:
-        discord_mod = types.ModuleType("discord")
-        discord_mod.User = type("User", (), {})
-        discord_mod.TextChannel = type("TextChannel", (), {})
-        discord_mod.Message = type("Message", (), {})
-        discord_mod.TextChannel = type("TextChannel", (), {})
-        discord_mod.__path__ = []  # mark as package
-        sys.modules["discord"] = discord_mod
-
-        ext_mod = types.ModuleType("discord.ext")
-        ext_mod.__path__ = []
-        sys.modules["discord.ext"] = ext_mod
-
-        commands_mod = types.ModuleType("discord.ext.commands")
-        commands_mod.Bot = type("Bot", (), {})
-        sys.modules["discord.ext.commands"] = commands_mod
-
-    if "dotenv" not in sys.modules:
-        dotenv_mod = types.ModuleType("dotenv")
-        dotenv_mod.__path__ = []
-        dotenv_mod.load_dotenv = lambda *a, **k: None
-        sys.modules["dotenv"] = dotenv_mod
-
-        dotenv_main = types.ModuleType("dotenv.main")
-        dotenv_main.load_dotenv = lambda *a, **k: None
-        sys.modules["dotenv.main"] = dotenv_main
-
-
-_install_stubs()
-
-from python.models.query import Query  # noqa: E402
+from python.models.query import Query
 
 
 class _FakeBot:
@@ -107,6 +55,7 @@ def test_roundtrip_preserves_simple_fields():
         filetype="image",
         custom_filetype="png",
         content="quarterly results",
+        exact=True,
         dm=True,
     )
     rehydrated = Query.from_json(q.to_json(), bot=_FakeBot())
@@ -115,6 +64,7 @@ def test_roundtrip_preserves_simple_fields():
     assert rehydrated.custom_filetype == "png"
     assert rehydrated.content == "quarterly results"
     assert rehydrated.dm is True
+    assert rehydrated.exact is True
     assert rehydrated.author is None
     assert rehydrated.channel is None
 
@@ -122,8 +72,8 @@ def test_roundtrip_preserves_simple_fields():
 def test_roundtrip_channel_date_map():
     q = Query()
     q.channel_date_map = {
-        "12345": datetime(2026, 4, 1, 12, 0, 0),
-        "67890": datetime(2026, 4, 2, 8, 30, 0),
+        12345: datetime(2026, 4, 1, 12, 0, 0),
+        67890: datetime(2026, 4, 2, 8, 30, 0),
     }
     rehydrated = Query.from_json(q.to_json(), bot=_FakeBot())
     assert rehydrated.channel_date_map == q.channel_date_map
@@ -139,5 +89,16 @@ def test_roundtrip_empty_query():
     assert rehydrated.dm is False
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def test_legacy_cursor_keys_are_restored_as_channel_ids():
+    legacy = json.dumps({"channel_date_map": {"12345": "2026-04-01T12:00:00+00:00"}})
+    restored = Query.from_json(legacy, bot=_FakeBot())
+    assert list(restored.channel_date_map) == [12345]
+    assert restored.channel_cursors is None
+    assert restored.exact is False
+
+
+def test_attachment_cursor_roundtrip():
+    query = Query()
+    query.channel_cursors = {12345: (67890, 20), 23456: None}
+    restored = Query.from_json(query.to_json(), bot=_FakeBot())
+    assert restored.channel_cursors == query.channel_cursors

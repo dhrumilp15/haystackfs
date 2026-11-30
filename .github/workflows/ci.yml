@@ -1,0 +1,72 @@
+name: Test and publish container
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+      - name: Build and smoke-test the container
+        run: |
+          docker build -t haystackfs:ci .
+          docker run --rm --mount source=haystackfs-ci,target=/data haystackfs:ci python -c '
+          import asyncio
+          import os
+          from python.bot import database_path
+          from python.persistence.pagination_store import PaginationStore
+
+          async def smoke():
+              assert os.getuid() != 0
+              assert database_path() == "/data/pagination.sqlite3"
+              store = PaginationStore(database_path())
+              try:
+                  await store.init()
+                  assert await store.iter_active(3600) == []
+              finally:
+                  await store.close()
+
+          asyncio.run(smoke())
+          '
+
+  publish:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Publish to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=(--tag "$image:sha-${GITHUB_SHA:0:12}")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tags+=(--tag "$image:$GITHUB_REF_NAME")
+          else
+            tags+=(--tag "$image:latest")
+          fi
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            "${tags[@]}" --push .
