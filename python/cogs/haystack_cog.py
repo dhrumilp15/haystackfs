@@ -36,10 +36,21 @@ class Haystackfs(commands.Cog):
     @app_commands.choices(filetype=CONTENT_TYPE_CHOICES)
     @give_signature
     async def slash_search(self, interaction: discord.Interaction, query: Query):
-        await interaction.edit_original_response(content=SEARCHING_MESSAGE)
+        destination = interaction.user if query.dm else interaction.channel
+        progress = await destination.send(SEARCHING_MESSAGE)
+        # A regular bot message stays editable after the interaction token expires.
+        interaction.extras["search_progress"] = progress
+        if query.dm:
+            await interaction.edit_original_response(content="I’ll send the search results to your DMs.")
+        else:
+            try:
+                await interaction.delete_original_response()
+            except discord.NotFound:
+                pass
+
         results = await fsearch(interaction, self.search_client, query)
-        if not (results.files or results.channel_cursors):
-            await interaction.edit_original_response(content=results.message)
+        if not results.files:
+            await progress.edit(content=results.message)
             return
 
         query.channel_cursors = results.channel_cursors
@@ -57,17 +68,12 @@ class Haystackfs(commands.Cog):
         view = FileView(results, row_id=row_id, current_page=1, last_page=last_page)
         embed = FileEmbed(results, name=self.bot.user.name, avatar_url=self.bot.user.display_avatar.url)
         try:
-            if query.dm:
-                message = await interaction.user.send(embed=embed, view=view)
-            else:
-                message = await interaction.edit_original_response(content=None, embed=embed, view=view)
-            await store.attach_message(row_id, message.id)
+            await progress.edit(content=None, embed=embed, view=view)
+            await store.attach_message(row_id, progress.id)
         except Exception:
             await store.delete(row_id)
             raise
-        self.bot.add_view(view, message_id=message.id)
-        if query.dm:
-            await interaction.edit_original_response(content="Sent the search results to your DMs.")
+        self.bot.add_view(view, message_id=progress.id)
 
     @app_commands.command(name="export", description=EXPORT_COMMAND_DESCRIPTION)
     @app_commands.describe(**search_opts)

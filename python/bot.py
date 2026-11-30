@@ -117,10 +117,7 @@ async def _rehydrate_views(bot: commands.Bot, store: PaginationStore):
 
 async def main():
     token = bot_token()
-    bot.search_client = DiscordSearcher(
-        message_budget=int(os.getenv("HAYSTACK_SEARCH_MESSAGE_LIMIT", "1000")),
-        timeout_seconds=float(os.getenv("HAYSTACK_SEARCH_TIMEOUT_SECONDS", "20")),
-    )
+    bot.search_client = DiscordSearcher()
     bot.pagination_store = PaginationStore(database_path())
     vacuum_task = None
     try:

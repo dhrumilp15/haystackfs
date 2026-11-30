@@ -21,14 +21,16 @@ class CommandHandler:
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if isinstance(exc_val, QueryException):
-            await self.interaction.edit_original_response(content=str(exc_val), embed=None, view=None)
-            return True
         if exc_type is not None:
-            if not issubclass(exc_type, Exception):
+            if not isinstance(exc_val, Exception):
                 return False
+            progress = self.interaction.extras.get("search_progress")
+            edit_reply = progress.edit if progress is not None else self.interaction.edit_original_response
+            if isinstance(exc_val, QueryException):
+                await edit_reply(content=str(exc_val), embed=None, view=None)
+                return True
             logger.error("/%s failed", self.command_type, exc_info=(exc_type, exc_val, exc_tb))
-            await self.interaction.edit_original_response(content=ERROR_SUPPORT_MESSAGE, embed=None, view=None)
+            await edit_reply(content=ERROR_SUPPORT_MESSAGE, embed=None, view=None)
             channel = self.bot.get_channel(ERROR_CHANNEL_ID) if ERROR_CHANNEL_ID else None
             if channel is not None:
                 try:

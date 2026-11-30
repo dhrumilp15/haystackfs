@@ -2,7 +2,7 @@
 
 import discord
 
-from .messages import INSUFFICIENT_BOT_PERMISSIONS, NO_FILES_FOUND, SEARCH_PARTIAL
+from .messages import INSUFFICIENT_BOT_PERMISSIONS, NO_FILES_FOUND, SEARCH_MORE_RESULTS
 from .models.query import Query
 from .search.discord_searcher import DiscordSearcher
 from .search.search_models import SearchResults
@@ -52,7 +52,7 @@ async def fsearch(
 
     results = await search_client.search(channels, query)
     if results.channel_cursors:
-        results.message = SEARCH_PARTIAL
+        results.message = SEARCH_MORE_RESULTS
     elif not results.files:
         results.message = NO_FILES_FOUND
     return results
