@@ -11,7 +11,7 @@ from .file_dropdown import FileDropDown
 from .file_button import FileButton
 from .page_back_button import PageBackButton
 from .page_next_button import PageNextButton
-from ..search.search_models import SearchResult, SearchResults
+from ..search.search_models import SearchResults
 
 
 class FileView(discord.ui.View):
@@ -41,41 +41,10 @@ class FileView(discord.ui.View):
         if 0 < len(files) <= 5:
             for file in files:
                 self.add_item(FileButton(file))
-        else:
+        elif files:
             self.add_item(FileDropDown(results, row_id=row_id))
 
         if current_page > 1:
             self.add_item(PageBackButton(row_id=row_id))
         if current_page != last_page:
             self.add_item(PageNextButton(row_id=row_id))
-
-
-def build_page_embed(
-    message: discord.Message, results: SearchResults, current_page: int
-) -> discord.Embed:
-    """Mutate the embed currently on `message` to preview the first file of `results`."""
-    embed = message.embeds[0]
-    preview_file: SearchResult = results.files[0]
-
-    guild_segment = str(message.guild.id) if message.guild is not None else "@me"
-    jump_url = (
-        f"https://discord.com/channels/{guild_segment}/"
-        f"{preview_file.channel_id}/{preview_file.message_id}"
-    )
-    media_url = (
-        f"https://cdn.discordapp.com/attachments/"
-        f"{preview_file.channel_id}/{preview_file.objectId}/{preview_file.filename}"
-    )
-
-    num_files = len(results.files)
-    embed.title = f"Found {num_files} file{'s' if num_files != 1 else ''}"
-    embed.clear_fields()
-    embed.insert_field_at(index=0, name=preview_file.filename[:256], value=jump_url)
-    embed.set_image(url=media_url)
-
-    footer_text = embed.footer.text or ""
-    idx = footer_text.find("Delivered")
-    if idx != -1:
-        footer_text = footer_text[idx:]
-    embed.set_footer(text=f"Page {current_page}, {footer_text}", icon_url=embed.footer.icon_url)
-    return embed

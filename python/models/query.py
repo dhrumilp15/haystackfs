@@ -17,7 +17,10 @@ class Query:
     after: str or datetime = None
     before: str or datetime = None
     dm: bool = False
-    channel_date_map: dict[str, datetime] = None
+    channel_date_map: dict[int, datetime] = None
+    exact: bool = False
+    # Channel ID -> (message ID, last processed attachment ID), or None for an unvisited channel.
+    channel_cursors: dict[int, tuple[int, int | None] | None] = None
 
     def __post_init__(self):
         # Lazy import to avoid pulling in the full discord/bot_secrets graph
@@ -67,6 +70,8 @@ class Query:
             "after": _dt(self.after),
             "before": _dt(self.before),
             "dm": self.dm,
+            "exact": self.exact,
+            "channel_cursors": self.channel_cursors,
             "channel_date_map": cdm,
         })
 
@@ -86,16 +91,22 @@ class Query:
         obj.custom_filetype = d.get("custom_filetype")
         author_id = d.get("author_id")
         channel_id = d.get("channel_id")
-        obj.author = bot.get_user(author_id) if author_id else None
+        obj.author = discord.Object(id=author_id) if author_id else None
         obj.channel = bot.get_channel(channel_id) if channel_id else None
         obj.content = d.get("content")
         obj.after = datetime.fromisoformat(d["after"]) if d.get("after") else None
         obj.before = datetime.fromisoformat(d["before"]) if d.get("before") else None
         obj.dm = d.get("dm", False)
+        obj.exact = d.get("exact", False)
+        cursors = d.get("channel_cursors")
+        obj.channel_cursors = None if cursors is None else {
+            int(key): tuple(cursor) if cursor is not None else None
+            for key, cursor in cursors.items()
+        }
         cdm = d.get("channel_date_map")
         if cdm:
             cdm = {
-                k: (datetime.fromisoformat(v) if isinstance(v, str) else v)
+                int(k): (datetime.fromisoformat(v) if isinstance(v, str) else v)
                 for k, v in cdm.items()
             }
         obj.channel_date_map = cdm

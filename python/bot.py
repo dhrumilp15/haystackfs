@@ -1,15 +1,14 @@
 """Main Bot Controller."""
 import json
 import os
-from python.bot_secrets import DISCORD_TOKEN, TEST_DISCORD_TOKEN, DB_NAME, GUILD_ID
+from pathlib import Path
+from python.bot_secrets import bot_token, DB_NAME, GUILD_ID
 import logging
 import discord
-from datetime import datetime
 import asyncio
 from typing import Literal, Optional
 from discord.ext import commands
 from discord.ext.commands import Greedy, Context
-from python.messages import RELOAD_DESCRIPTION
 from python.cogs.haystack_cog import setup as haystack_setup
 from python.cogs.admin_cog import setup as admin_setup
 from python.cogs.help_cog import setup as help_setup
@@ -19,41 +18,36 @@ from python.search.search_models import SearchResults
 from python.views.file_view import FileView
 
 
-DB_PATH = os.environ.get(
-    "HAYSTACK_DB_PATH",
-    "/var/lib/haystackfs/pagination.sqlite3",
-)
+logger = logging.getLogger(__name__)
+LEGACY_DB_PATH = Path("/var/lib/haystackfs/pagination.sqlite3")
+DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "haystackfs" / "pagination.sqlite3"
 TTL_SECONDS = 24 * 3600
 VACUUM_INTERVAL_SECONDS = 3600
 
 
-# logging
-dlogger = logging.getLogger('discord')
-dlogger.setLevel(logging.ERROR)
-handler = logging.FileHandler(filename='logs/discord.log', encoding='utf-8', mode='w')
-formatter = logging.Formatter('%(asctime)s:%(levelname)s:%(name)s: %(message)s')
-handler.setFormatter(formatter)
-dlogger.addHandler(handler)
+def database_path() -> str:
+    default = LEGACY_DB_PATH if LEGACY_DB_PATH.is_file() else DEFAULT_DB_PATH
+    return os.environ.get("HAYSTACK_DB_PATH") or str(default)
 
-# bot init
-TOKEN = DISCORD_TOKEN
-if DB_NAME == "testing" or DB_NAME is None:
-    TOKEN = TEST_DISCORD_TOKEN
+
+class HaystackBot(commands.Bot):
+    async def setup_hook(self):
+        await self.add_cog(haystack_setup(self, self.search_client))
+        await self.add_cog(admin_setup(self))
+        await self.add_cog(help_setup(self))
+        await _rehydrate_views(self, self.pagination_store)
+
+        if os.getenv("HAYSTACK_SYNC_COMMANDS", "1") != "0":
+            guild = discord.Object(id=GUILD_ID) if DB_NAME == "testing" and GUILD_ID else None
+            if guild is not None:
+                self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            logger.info("Registered %d slash commands (%s)", len(synced), guild or "global")
+
+
 intents = discord.Intents.default()
 intents.message_content = True
-bot = commands.Bot(command_prefix='fs!', intents=intents)
-debug_guild = [] if not GUILD_ID else [discord.Object(id=GUILD_ID)]
-
-
-@bot.tree.command(name="reload", description=RELOAD_DESCRIPTION, guilds=debug_guild)
-@commands.is_owner()
-async def reload(interaction: discord.Interaction):
-    """Reload cog if the bot owner requests a reload."""
-    appinfo = await bot.application_info()
-    print(f"Reload initiated by {appinfo.owner} at {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}!")
-    await interaction.response.send_message('Reloading!')
-    # Reloads the file, updating the Cog class.
-    await bot.reload_extension("cog")
+bot = HaystackBot(command_prefix="fs!", intents=intents)
 
 
 # umbra's sync command. TYSM!!! <3
@@ -94,9 +88,9 @@ async def _vacuum_loop(store: PaginationStore):
         try:
             n = await store.vacuum_old(TTL_SECONDS)
             if n:
-                print(f"[pagination] vacuumed {n} rows")
-        except Exception as e:
-            print(f"[pagination] vacuum failed: {e!r}")
+                logger.info("Deleted %d expired pagination rows", n)
+        except Exception:
+            logger.exception("Failed to delete expired pagination rows")
         await asyncio.sleep(VACUUM_INTERVAL_SECONDS)
 
 
@@ -116,29 +110,42 @@ async def _rehydrate_views(bot: commands.Bot, store: PaginationStore):
             )
             bot.add_view(view, message_id=row["message_id"])
             rehydrated += 1
-        except Exception as e:
-            print(f"[pagination] failed to rehydrate row {row['row_id']}: {e!r}")
-    print(f"[pagination] rehydrated {rehydrated} views")
+        except Exception:
+            logger.exception("Failed to restore pagination row %s", row["row_id"])
+    logger.info("Restored %d pagination views", rehydrated)
+
+
+async def main():
+    token = bot_token()
+    bot.search_client = DiscordSearcher(
+        message_budget=int(os.getenv("HAYSTACK_SEARCH_MESSAGE_LIMIT", "1000")),
+        timeout_seconds=float(os.getenv("HAYSTACK_SEARCH_TIMEOUT_SECONDS", "20")),
+    )
+    bot.pagination_store = PaginationStore(database_path())
+    vacuum_task = None
+    try:
+        await bot.pagination_store.init()
+        async with bot:
+            vacuum_task = asyncio.create_task(_vacuum_loop(bot.pagination_store))
+            await bot.start(token)
+    finally:
+        if vacuum_task is not None:
+            vacuum_task.cancel()
+            await asyncio.gather(vacuum_task, return_exceptions=True)
+        await bot.pagination_store.close()
 
 
 if __name__ == "__main__":
-    async def main():
-        async with bot:
-            # 1. Construct shared services BEFORE adding cogs.
-            bot.search_client = DiscordSearcher()
-            bot.pagination_store = PaginationStore(DB_PATH)
-            await bot.pagination_store.init()
+    import sys
 
-            # 2. Add cogs (haystack cog now takes the shared search_client).
-            await bot.add_cog(haystack_setup(bot, bot.search_client))
-            await bot.add_cog(admin_setup(bot))
-            await bot.add_cog(help_setup(bot))
-
-            # 3. Rehydrate persistent views from the store.
-            await _rehydrate_views(bot, bot.pagination_store)
-
-            # 4. Background vacuum.
-            bot._vacuum_task = asyncio.create_task(_vacuum_loop(bot.pagination_store))
-
-            await bot.start(TOKEN)
-    asyncio.run(main())
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stdout,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    try:
+        asyncio.run(main())
+    except (ValueError, discord.LoginFailure) as exc:
+        raise SystemExit(str(exc)) from None
+    except KeyboardInterrupt:
+        pass
