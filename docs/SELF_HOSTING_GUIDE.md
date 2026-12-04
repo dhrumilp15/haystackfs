@@ -1,6 +1,6 @@
 # Self-host Haystackfs
 
-Haystackfs runs as a single Python 3.11 service. It searches Discord message history directly and stores pagination state in SQLite.
+Haystackfs runs as a single Python 3.11 service. It stores pagination state and a local attachment index in SQLite.
 
 ## Create and install your Discord bot
 
@@ -51,5 +51,25 @@ The GitHub workflow publishes Linux amd64 and arm64 images. Builds from `main` u
 | `DB_NAME` | Defaults to `production`. Set to `testing` to use `TEST_DISCORD_TOKEN`. In testing mode, `GUILD_ID` scopes startup registration to a single server when set. |
 | `HAYSTACK_DB_PATH` | Source runs use `~/.local/share/haystackfs/pagination.sqlite3` or reuse an existing `/var/lib/haystackfs/pagination.sqlite3`. Docker uses `/data/pagination.sqlite3`. |
 | `HAYSTACK_SYNC_COMMANDS` | Defaults to `1`. Set to `0` to leave the existing command registrations in place. |
+| `HAYSTACK_HISTORY_MONTHS` | Calendar months of history to index at startup. Defaults to `6` and accepts positive integers. |
 
 Discord metrics channels are optional. Existing installs can keep their `SEARCH_METRICS_CHANNEL_ID`, `EXPORT_METRICS_CHANNEL_ID`, `DELETE_METRICS_CHANNEL_ID`, and `SERVER_COUNT_CHANNEL_ID` settings. Use the `TEST_`-prefixed settings in testing mode. `ERROR_CHANNEL_ID` optionally receives a short error notification. The traceback goes to stdout.
+
+## Monitor attachment indexing
+
+At startup, one background worker indexes recent history from readable server channels and forum posts in batches, up to 500 attachments per server within the configured date window. A server's first `/search` queues the rest of its history and saves that request in SQLite. After a restart, the worker resumes full indexing for servers with saved requests. Searches use SQLite when the index covers the requested date range and use Discord history for channels with gaps. The bot checks the caller's current channel permissions in both cases.
+
+The index lives beside the pagination database, for example at `/data/pagination-attachments.sqlite3`. It stores attachment metadata and searchable message text, including from restricted channels the bot can read. Keep its directory accessible only to the service and authorized operators.
+
+The bot logs index and write-ahead log sizes, free disk space, available memory on Linux, and peak process memory every minute. Index writes pause below 1 GiB of free space on the database filesystem. Historical indexing also pauses below 128 MiB of available memory on Linux. Follow those logs during the first backfill, then try a broad fuzzy search and check memory headroom before enabling the index on other deployments.
+
+For a systemd service named `bot.service`, check live service memory, host headroom, and the database filesystem with the following commands.
+
+```sh
+systemctl show bot.service -p MemoryCurrent -p MemoryPeak -p NRestarts
+free -m
+df -h /var/lib/haystackfs
+journalctl -u bot.service -f
+```
+
+With Docker, use `docker stats haystackfs`, `docker exec haystackfs df -h /data`, and `docker logs -f haystackfs`.

@@ -15,6 +15,8 @@ from python.cogs.utils import give_signature
 from python.export_template import generate_script
 from python.messages import EXPORT_COMMAND_DESCRIPTION, SEARCHING_MESSAGE
 from python.models.query import Query
+from python.search.indexed_searcher import IndexedDiscordSearcher
+from python.search.search_models import SearchResult
 from python.utils import CONTENT_TYPE_CHOICES, search_opts
 from python.views.file_embed import FileEmbed
 from python.views.file_view import FileView
@@ -36,18 +38,16 @@ class Haystackfs(commands.Cog):
     @app_commands.choices(filetype=CONTENT_TYPE_CHOICES)
     @give_signature
     async def slash_search(self, interaction: discord.Interaction, query: Query):
-        destination = interaction.user if query.dm else interaction.channel
-        progress = await destination.send(SEARCHING_MESSAGE)
-        # A regular bot message stays editable after the interaction token expires.
-        interaction.extras["search_progress"] = progress
         if query.dm:
-            await interaction.edit_original_response(content="I’ll send the search results to your DMs.")
+            progress = await interaction.user.send(SEARCHING_MESSAGE)
         else:
-            try:
-                await interaction.delete_original_response()
-            except discord.NotFound:
-                pass
+            response = await interaction.original_response()
+            # Use the channel message endpoint so edits survive interaction token expiry.
+            progress = response.channel.get_partial_message(response.id)
+        interaction.extras["search_progress"] = progress
 
+        if interaction.guild is not None and (indexer := getattr(self.bot, "indexer", None)) is not None:
+            await indexer.request_full_history(interaction.guild.id)
         results = await fsearch(interaction, self.search_client, query)
         if not results.files:
             await progress.edit(content=results.message)
@@ -81,7 +81,7 @@ class Haystackfs(commands.Cog):
     @give_signature
     async def slash_export(self, interaction: discord.Interaction, query: Query):
         await interaction.edit_original_response(content=SEARCHING_MESSAGE)
-        results = await fsearch(interaction, self.search_client, query)
+        results = await fsearch(interaction, self.search_client, query, require_fresh_urls=True)
         if not results.files:
             await interaction.edit_original_response(content=results.message)
             return
@@ -131,7 +131,19 @@ class Haystackfs(commands.Cog):
             if channel is None or not channel.permissions_for(interaction.user).manage_messages:
                 continue
             try:
-                await channel.get_partial_message(message_id).delete()
+                if isinstance(self.search_client, IndexedDiscordSearcher):
+                    # Recheck mutable message content before a destructive action.
+                    message = await channel.fetch_message(message_id)
+                    if not any(
+                        SearchResult.from_discord_attachment(message, attachment).match_query(
+                            query, self.search_client.thresh,
+                        )
+                        for attachment in message.attachments
+                    ):
+                        continue
+                else:
+                    message = channel.get_partial_message(message_id)
+                await message.delete()
                 deleted += 1
             except (discord.Forbidden, discord.NotFound):
                 continue

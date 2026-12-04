@@ -6,6 +6,7 @@ import logging
 import discord
 
 from ..bot_commands import fsearch
+from ..exceptions import QueryException
 from ..models.query import Query
 from ..search.search_models import SearchResults
 from .file_embed import render_search_page
@@ -59,6 +60,8 @@ async def _paginate(interaction: discord.Interaction, row_id: str, step: int) ->
                 row_id, pages_json=json.dumps(pages), current_page=current, last_page=last, query_json=query_json,
             )
             interaction.client.add_view(view, message_id=interaction.message.id)
+        except QueryException as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
         except Exception:
             logger.exception("Failed to change search page for row %s", row_id)
             await interaction.followup.send("Could not load that page. Try again.", ephemeral=True)

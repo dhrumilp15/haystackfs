@@ -32,35 +32,44 @@ class DiscordSearcher:
             cursors = dict.fromkeys(channels_by_id)
 
         for channel_id, cursor in list(cursors.items()):
-            channel = channels_by_id[channel_id]
-            before = query.before
-            if cursor is not None:
-                message_id, attachment_id = cursor
-                before = discord.Object(id=message_id + (attachment_id is not None))
-
-            try:
-                async for message in channel.history(limit=None, before=before, after=query.after, oldest_first=False):
-                    skip_through = cursor[1] if cursor is not None and message.id == cursor[0] else None
-                    attachments = sorted(message.attachments, key=lambda attachment: attachment.id)
-                    for index, attachment in enumerate(attachments):
-                        if skip_through is not None and attachment.id <= skip_through:
-                            continue
-                        result = SearchResult.from_discord_attachment(message, attachment)
-                        if not result.match_query(query, self.thresh):
-                            continue
-                        files.append(result)
-                        if len(files) == self.RESULT_LIMIT:
-                            last_attachment = attachment.id if index < len(attachments) - 1 else None
-                            # Let the next page try other channels before resuming this one.
-                            del cursors[channel_id]
-                            cursors[channel_id] = (message.id, last_attachment)
-                            return self._results(files, query, cursors)
-            except (discord.Forbidden, discord.NotFound):
-                # Permissions or channel existence can change after channel selection.
-                pass
+            matches, next_cursor = await self._search_channel(
+                channels_by_id[channel_id], query, cursor, self.RESULT_LIMIT - len(files),
+            )
+            files.extend(matches)
             del cursors[channel_id]
+            if next_cursor is not None:
+                # Let the next page try other channels before resuming this one.
+                cursors[channel_id] = next_cursor
+            if len(files) == self.RESULT_LIMIT:
+                break
 
         return self._results(files, query, cursors)
+
+    async def _search_channel(self, channel, query, cursor, limit):
+        matches = []
+        before = query.before
+        if cursor is not None:
+            message_id, attachment_id = cursor
+            before = discord.Object(id=message_id + (attachment_id is not None))
+
+        try:
+            async for message in channel.history(limit=None, before=before, after=query.after, oldest_first=False):
+                skip_through = cursor[1] if cursor is not None and message.id == cursor[0] else None
+                attachments = sorted(message.attachments, key=lambda attachment: attachment.id)
+                for index, attachment in enumerate(attachments):
+                    if skip_through is not None and attachment.id <= skip_through:
+                        continue
+                    result = SearchResult.from_discord_attachment(message, attachment)
+                    if not result.match_query(query, self.thresh):
+                        continue
+                    matches.append(result)
+                    if len(matches) == limit:
+                        last_attachment = attachment.id if index < len(attachments) - 1 else None
+                        return matches, (message.id, last_attachment)
+        except (discord.Forbidden, discord.NotFound):
+            # Permissions or channel existence can change after channel selection.
+            pass
+        return matches, None
 
     @staticmethod
     def _results(files, query, cursors) -> SearchResults:

@@ -1,19 +1,26 @@
 """Main Bot Controller."""
 import json
 import os
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from python.bot_secrets import bot_token, DB_NAME, GUILD_ID
 import logging
 import discord
 import asyncio
 from typing import Literal, Optional
+from dateutil.relativedelta import relativedelta
 from discord.ext import commands
 from discord.ext.commands import Greedy, Context
 from python.cogs.haystack_cog import setup as haystack_setup
 from python.cogs.admin_cog import setup as admin_setup
 from python.cogs.help_cog import setup as help_setup
+from python.persistence.attachment_store import AttachmentStore
 from python.persistence.pagination_store import PaginationStore
+from python.search.discord_indexer import DiscordIndexer
 from python.search.discord_searcher import DiscordSearcher
+from python.search.index_resources import IndexResources
+from python.search.indexed_searcher import IndexedDiscordSearcher
 from python.search.search_models import SearchResults
 from python.views.file_view import FileView
 
@@ -23,6 +30,14 @@ LEGACY_DB_PATH = Path("/var/lib/haystackfs/pagination.sqlite3")
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "haystackfs" / "pagination.sqlite3"
 TTL_SECONDS = 24 * 3600
 VACUUM_INTERVAL_SECONDS = 3600
+DEFAULT_HISTORY_MONTHS = 6
+INDEX_EVENTS = (
+    "on_ready", "on_resumed", "on_disconnect", "on_message", "on_raw_message_edit",
+    "on_raw_message_delete", "on_raw_bulk_message_delete", "on_guild_channel_update",
+    "on_guild_role_update", "on_guild_channel_delete", "on_raw_thread_delete",
+    "on_guild_remove", "on_guild_unavailable", "on_member_update", "on_thread_update",
+    "on_thread_remove",
+)
 
 
 def database_path() -> str:
@@ -30,8 +45,29 @@ def database_path() -> str:
     return os.environ.get("HAYSTACK_DB_PATH") or str(default)
 
 
+def recent_history_after_id(now: datetime) -> int:
+    try:
+        months = int(os.getenv("HAYSTACK_HISTORY_MONTHS", str(DEFAULT_HISTORY_MONTHS)))
+        if months < 1:
+            raise ValueError
+    except ValueError:
+        months = DEFAULT_HISTORY_MONTHS
+        logger.warning("HAYSTACK_HISTORY_MONTHS must be a positive integer. Using %s months.", months)
+
+    epoch = discord.utils.snowflake_time(0)
+    if months > (now.year - epoch.year) * 12 + now.month - epoch.month:
+        return 0
+    cutoff = now - relativedelta(months=months)
+    return discord.utils.time_snowflake(cutoff, high=True)
+
+
 class HaystackBot(commands.Bot):
+    attachment_store = None
+    indexer = None
+    index_monitor = None
+
     async def setup_hook(self):
+        await self._setup_attachment_index()
         await self.add_cog(haystack_setup(self, self.search_client))
         await self.add_cog(admin_setup(self))
         await self.add_cog(help_setup(self))
@@ -43,6 +79,48 @@ class HaystackBot(commands.Bot):
                 self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
             logger.info("Registered %d slash commands (%s)", len(synced), guild or "global")
+
+    async def _setup_attachment_index(self):
+        path = Path(self.pagination_store.path)
+        path = path.with_name(f"{path.stem}-attachments.sqlite3")
+        store = AttachmentStore(str(path))
+        try:
+            await store.init()
+        except (sqlite3.Error, OSError):
+            logger.exception("Could not open attachment index at %s. Using Discord history.", path)
+            await store.close()
+            return
+
+        self.attachment_store = store
+        resources = IndexResources(path)
+        self.indexer = DiscordIndexer(
+            self, store, recent_after_id=recent_history_after_id(datetime.now(timezone.utc)),
+            can_backfill=resources.can_backfill, can_write=resources.can_write,
+        )
+        self.search_client = IndexedDiscordSearcher(store, self.indexer.coverage_token)
+        for event in INDEX_EVENTS:
+            self.add_listener(getattr(self.indexer, event), event)
+        self.indexer.start()
+        self.index_monitor = asyncio.create_task(resources.monitor(store), name="attachment-index-monitor")
+
+    async def close(self):
+        try:
+            await super().close()
+        finally:
+            try:
+                if self.indexer is not None:
+                    for event in INDEX_EVENTS:
+                        self.remove_listener(getattr(self.indexer, event), event)
+                    await self.indexer.close()
+                    self.indexer = None
+            finally:
+                if self.index_monitor is not None:
+                    self.index_monitor.cancel()
+                    await asyncio.gather(self.index_monitor, return_exceptions=True)
+                    self.index_monitor = None
+                if self.attachment_store is not None:
+                    await self.attachment_store.close()
+                    self.attachment_store = None
 
 
 intents = discord.Intents.default()
@@ -96,9 +174,8 @@ async def _vacuum_loop(store: PaginationStore):
 
 async def _rehydrate_views(bot: commands.Bot, store: PaginationStore):
     """Re-register persistent FileViews for every active row at startup."""
-    rows = await store.iter_active(TTL_SECONDS)
     rehydrated = 0
-    for row in rows:
+    async for row in store.stream_active(TTL_SECONDS):
         try:
             pages = json.loads(row["pages_json"])
             current_results = SearchResults.from_dict(pages[str(row["current_page"])])

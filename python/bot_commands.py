@@ -4,6 +4,7 @@ import discord
 
 from .messages import INSUFFICIENT_BOT_PERMISSIONS, NO_FILES_FOUND, SEARCH_MORE_RESULTS
 from .models.query import Query
+from .search.attachment_urls import refresh_page_links
 from .search.discord_searcher import DiscordSearcher
 from .search.search_models import SearchResults
 
@@ -15,6 +16,7 @@ async def fsearch(
     *,
     source_guild_id: int | None = None,
     require_manage_messages: bool = False,
+    require_fresh_urls: bool = False,
 ) -> SearchResults:
     guild = interaction.guild
     if source_guild_id is not None and (guild is None or guild.id != source_guild_id):
@@ -51,6 +53,8 @@ async def fsearch(
             return SearchResults(message=INSUFFICIENT_BOT_PERMISSIONS.format(query.channel.name))
 
     results = await search_client.search(channels, query)
+    if require_fresh_urls and results.files:
+        results.files = await refresh_page_links(results.files, channels)
     if results.channel_cursors:
         results.message = SEARCH_MORE_RESULTS
     elif not results.files:

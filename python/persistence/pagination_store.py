@@ -125,6 +125,10 @@ class PaginationStore:
 
     async def iter_active(self, ttl_seconds: int) -> list[dict]:
         """Return all rows with a message_id and updated_at within the TTL window."""
+        return [row async for row in self.stream_active(ttl_seconds)]
+
+    async def stream_active(self, ttl_seconds: int):
+        """Read active rows in small groups when restoring views at startup."""
         cutoff = int(time.time()) - ttl_seconds
         async with self._db.execute(
             "SELECT row_id, message_id, channel_id, guild_id, user_id, "
@@ -133,8 +137,9 @@ class PaginationStore:
             "WHERE message_id IS NOT NULL AND updated_at >= ?",
             (cutoff,),
         ) as cur:
-            rows = await cur.fetchall()
-        return [dict(r) for r in rows]
+            while rows := await cur.fetchmany(16):
+                for row in rows:
+                    yield dict(row)
 
     async def vacuum_old(self, ttl_seconds: int) -> int:
         cutoff = int(time.time()) - ttl_seconds

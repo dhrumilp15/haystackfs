@@ -1,5 +1,6 @@
 import discord
 
+from python.messages import SEARCHING_MESSAGE
 from python.models.query import Query
 from ..exceptions import CommandHandler
 
@@ -20,7 +21,11 @@ def give_signature(real_func):
         dm: bool = False,
         exact: bool = False,
     ):
-        await interaction.response.defer(ephemeral=dm or real_func.__name__ == "slash_delete")
+        if real_func.__name__ == "slash_search":
+            response_text = "I’ll send the search results to your DMs." if dm else SEARCHING_MESSAGE
+            await interaction.response.send_message(response_text, ephemeral=dm)
+        else:
+            await interaction.response.defer(ephemeral=dm or real_func.__name__ == "slash_delete")
         async with CommandHandler(interaction, haystack_obj.bot, real_func.__name__.removeprefix("slash_")):
             query = Query(
                 filename=filename,

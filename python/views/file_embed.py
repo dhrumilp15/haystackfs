@@ -1,10 +1,11 @@
+from ..search.attachment_urls import attachment_embed_url
 from .haystack_embed import HaystackEmbed
 
 
 def set_file_preview(embed, file):
     embed.clear_fields()
     embed.add_field(name=file.filename[:256], value=file.jump_url, inline=False)
-    embed.set_image(url=file.url if file.is_image() else None)
+    embed.set_image(url=attachment_embed_url(file.url) if file.is_image() else None)
 
 
 def render_search_page(embed, results, page):

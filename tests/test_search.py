@@ -10,7 +10,8 @@ from python.messages import ERROR_SUPPORT_MESSAGE, NO_FILES_FOUND, SEARCHING_MES
 from python.models.query import Query
 from python.persistence.pagination_store import PaginationStore
 from python.search.discord_searcher import DiscordSearcher
-from python.search.search_models import SearchResult
+from python.search.indexed_searcher import IndexedDiscordSearcher
+from python.search.search_models import SearchResult, SearchResults
 from python.views.pagination_callbacks import handle_next_click
 
 
@@ -87,11 +88,13 @@ def test_search_scans_past_the_old_limit_within_the_date_range():
     asyncio.run(run())
 
 
-def test_search_posts_progress_then_edits_it_after_scanning():
+def test_search_responds_with_progress_then_edits_the_same_channel_message():
     async def run():
         channel = HistoryChannel(1, [])
         progress = SimpleNamespace(edit=AsyncMock())
-        channel.send = AsyncMock(return_value=progress)
+        channel.send = AsyncMock()
+        channel.get_partial_message = Mock(return_value=progress)
+        response = SimpleNamespace(id=99, channel=channel)
         started = asyncio.Event()
         finish = asyncio.Event()
 
@@ -103,14 +106,18 @@ def test_search_posts_progress_then_edits_it_after_scanning():
 
         interaction = SimpleNamespace(
             response=AsyncMock(), guild=None, channel=channel, extras={},
+            original_response=AsyncMock(return_value=response),
             delete_original_response=AsyncMock(), edit_original_response=AsyncMock(),
         )
         cog = Haystackfs(SimpleNamespace(get_channel=Mock(return_value=None)), WaitingSearcher())
         task = asyncio.create_task(Haystackfs.slash_search.callback(cog, interaction))
         await asyncio.wait_for(started.wait(), timeout=1)
-        channel.send.assert_awaited_once_with(SEARCHING_MESSAGE)
-        interaction.response.defer.assert_awaited_once()
-        interaction.delete_original_response.assert_awaited_once()
+        interaction.response.send_message.assert_awaited_once_with(SEARCHING_MESSAGE, ephemeral=False)
+        interaction.response.defer.assert_not_awaited()
+        interaction.original_response.assert_awaited_once_with()
+        channel.get_partial_message.assert_called_once_with(response.id)
+        channel.send.assert_not_awaited()
+        interaction.delete_original_response.assert_not_awaited()
         progress.edit.assert_not_awaited()
 
         finish.set()
@@ -124,10 +131,11 @@ def test_search_posts_progress_then_edits_it_after_scanning():
 def test_search_error_replaces_the_progress_message():
     async def run():
         progress = SimpleNamespace(edit=AsyncMock())
-        channel = SimpleNamespace(send=AsyncMock(return_value=progress))
+        channel = SimpleNamespace(get_partial_message=Mock(return_value=progress))
+        response = SimpleNamespace(id=99, channel=channel)
         interaction = SimpleNamespace(
             response=AsyncMock(), guild=None, channel=channel, extras={},
-            delete_original_response=AsyncMock(), edit_original_response=AsyncMock(),
+            original_response=AsyncMock(return_value=response), edit_original_response=AsyncMock(),
         )
         searcher = SimpleNamespace(search=AsyncMock(side_effect=RuntimeError("Search failed")))
         cog = Haystackfs(SimpleNamespace(get_channel=Mock(return_value=None)), searcher)
@@ -135,6 +143,33 @@ def test_search_error_replaces_the_progress_message():
         await Haystackfs.slash_search.callback(cog, interaction)
         progress.edit.assert_awaited_once_with(content=ERROR_SUPPORT_MESSAGE, embed=None, view=None)
         interaction.edit_original_response.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_delete_rechecks_an_indexed_match_before_deleting(monkeypatch):
+    async def run():
+        message_id = snowflake(5)
+        channel = HistoryChannel(1, [(message_id, ["replacement.pdf"])])
+        message = channel.messages[0]
+        message.delete = AsyncMock()
+        channel.fetch_message = AsyncMock(return_value=message)
+        channel.permissions_for = Mock(return_value=discord.Permissions(manage_messages=True))
+        guild = SimpleNamespace(get_channel_or_thread=Mock(return_value=channel))
+        interaction = SimpleNamespace(response=AsyncMock(), guild=guild, user=object(), extras={},
+                                      edit_original_response=AsyncMock())
+        stale = SearchResult.from_discord_attachment(message, message.attachments[0])
+        stale.filename = "report.pdf"
+        search = AsyncMock(return_value=SearchResults(files=[stale]))
+        monkeypatch.setattr("python.cogs.haystack_cog.fsearch", search)
+        cog = Haystackfs(SimpleNamespace(get_channel=Mock(return_value=None)),
+                         IndexedDiscordSearcher(None, lambda channel_id, query: 1))
+
+        await Haystackfs.slash_delete.callback(cog, interaction, filename="report.pdf", exact=True)
+
+        channel.fetch_message.assert_awaited_once_with(message_id)
+        message.delete.assert_not_awaited()
+        interaction.edit_original_response.assert_awaited_with(content="Deleted 0 matching messages.")
 
     asyncio.run(run())
 
@@ -159,6 +194,7 @@ def test_paginating_after_restart_preserves_multi_attachment_boundary_and_guild_
             user=SimpleNamespace(name="Haystack", display_avatar=SimpleNamespace(url="https://example.com")),
             get_channel=Mock(return_value=None),
             get_guild=Mock(return_value=guild),
+            indexer=SimpleNamespace(request_full_history=AsyncMock()),
             search_client=DiscordSearcher(),
             add_view=Mock(),
             pagination_store=PaginationStore(db_path),
@@ -166,6 +202,10 @@ def test_paginating_after_restart_preserves_multi_attachment_boundary_and_guild_
         await bot.pagination_store.init()
         try:
             await Haystackfs.slash_search.callback(Haystackfs(bot, bot.search_client), original, dm=True)
+            original.response.send_message.assert_awaited_once_with(
+                "I’ll send the search results to your DMs.", ephemeral=True,
+            )
+            bot.indexer.request_full_history.assert_awaited_once_with(guild.id)
             user.send.assert_awaited_once_with(SEARCHING_MESSAGE)
             dm_message = progress.edit.await_args.kwargs
             assert len(dm_message["view"].children[0].options) == 25
@@ -210,12 +250,12 @@ def test_legacy_timestamp_cursor_resumes_at_first_unprocessed_message():
     asyncio.run(run())
 
 
-def test_malformed_date_completes_deferred_response():
+def test_malformed_date_updates_the_search_response():
     async def run():
         interaction = SimpleNamespace(response=AsyncMock(), edit_original_response=AsyncMock(), extras={})
         cog = Haystackfs(SimpleNamespace(), DiscordSearcher())
         await Haystackfs.slash_search.callback(cog, interaction, before="not a date")
-        interaction.response.defer.assert_awaited_once()
+        interaction.response.send_message.assert_awaited_once_with(SEARCHING_MESSAGE, ephemeral=False)
         interaction.edit_original_response.assert_awaited_once()
         assert "couldn't understand the date" in interaction.edit_original_response.await_args.kwargs["content"]
 
