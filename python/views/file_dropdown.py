@@ -27,6 +27,9 @@ class FileDropDown(discord.ui.Select):
             await interaction.response.send_message("This selection expired. Choose a file from the current menu.",
                                                     ephemeral=True)
             return
-        embed = interaction.message.embeds[0].copy()
+        if interaction.message.embeds:
+            embed = interaction.message.embeds[0].copy()
+        else:
+            embed = discord.Embed(title="Search results")
         set_file_preview(embed, file)
         await interaction.response.edit_message(embed=embed)

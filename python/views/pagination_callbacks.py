@@ -54,7 +54,8 @@ async def _paginate(interaction: discord.Interaction, row_id: str, step: int) ->
 
             results = SearchResults.from_dict(pages[str(current)])
             view = FileView(results, row_id=row_id, current_page=current, last_page=last)
-            embed = render_search_page(interaction.message.embeds[0].copy(), results, current)
+            embed = interaction.message.embeds[0].copy() if interaction.message.embeds else discord.Embed()
+            embed = render_search_page(embed, results, current)
             await interaction.message.edit(embed=embed, view=view)
             await store.update(
                 row_id, pages_json=json.dumps(pages), current_page=current, last_page=last, query_json=query_json,
